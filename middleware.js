@@ -2,7 +2,7 @@ import { next } from "@vercel/functions";
 import { getSession } from "./lib/auth.js";
 
 // Everything (the page, the map data, the API) needs a login, except the login page itself.
-const PUBLIC = new Set(["/login", "/login.html", "/api/login", "/robots.txt", "/favicon.ico", "/manifest.webmanifest", "/api/backup"]);  // the cron job checks its own secret
+const PUBLIC = new Set(["/login", "/login.html", "/api/login", "/robots.txt", "/favicon.ico", "/manifest.webmanifest", "/sw.js", "/api/backup"]);  // the cron job checks its own secret
 
 export default async function middleware(request) {
   const url = new URL(request.url);

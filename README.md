@@ -108,3 +108,8 @@ Same as SAT Daily Ten, no framework, no build step: `index.html` (the whole app)
 - The Level 1 to 20 map on the home screen is collapsed by default behind "My adventure · Show" (remembered per device in localStorage `hgt-adv`).
 
 > 2026-11-20: moved back from the hademolab Pro team to the personal team (hanguyen-8346s-projects). Deploy with `--scope hanguyen-8346s-projects`.
+
+## Offline (2026-11-28)
+- `sw.js` (service worker, public path) keeps the app on the device: the page network-first with the saved copy offline, map data/coins/icons/fonts saved, the chosen reading voice's 430 clips saved ahead of time, heard Google voice lines saved (others fall back to the device voice), and the last progress copy (`GET /api/db`) for offline start. Login/logout clear the saved progress copy. Bump `V` in sw.js only to force-refresh saved files.
+- Unsent answers persist in localStorage `hgt-queue` (tagged role/space) and upload when back online. Prize requests and parent tools still need internet.
+- Tested by stopping a stand-in server: open offline, play, close and reopen offline, reconnect, all 5 answers uploaded.

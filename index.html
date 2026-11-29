@@ -369,6 +369,7 @@ main.swiping { will-change: transform; }
 </head>
 <body>
 <div id="banner" class="banner" hidden></div>
+<div id="offline" class="banner" hidden>📡 <b>No internet.</b> You can still play! Stars save when you're back online.</div>
 <header class="top" id="top" hidden>
   <button class="icon" id="homeBtn" aria-label="Home">🏠</button>
   <div class="grow"></div>
@@ -464,14 +465,28 @@ function localLoad() {
 }
 // Answers wait here and go to the server together (end of a round, app hidden, 8 waiting, or after a minute):
 // the free storage plan allows 2,000 writes a month for all the family's apps, so each answer can't be its own write.
+// Unsent answers are also kept in localStorage (tagged with who is logged in), so playing offline and closing the app loses nothing.
 const queue = [];
-const BATCHED = new Set(["answers", "days", "lessons", "cards"]), BATCH_MAX = 60;
-let flushing = false, flushTimer = null;
+const BATCHED = new Set(["answers", "days", "lessons", "cards"]), BATCH_MAX = 60, QKEY = "hgt-queue";
+let flushing = false, flushTimer = null, offlineNoted = false;
+const who = () => `${S.role}/${S.space}`;
+function saveQueue() { try { if (queue.length) localStorage.setItem(QKEY, JSON.stringify({ who: who(), items: queue })); else localStorage.removeItem(QKEY); } catch { /* storage full or blocked */ } }
+// After loading progress: put back answers that were never sent (only for the same login), on top of what was loaded.
+function restoreQueue() {
+  if (!S.api || queue.length) return;
+  let q = null;
+  try { q = JSON.parse(localStorage.getItem(QKEY) || "null"); } catch { q = null; }
+  if (!q || q.who !== who() || !Array.isArray(q.items)) return;
+  for (const x of q.items) if (x && BATCHED.has(x.c) && typeof x.id === "string" && x.doc && typeof x.doc === "object") queue.push(x);
+  if (queue.length) flush();
+}
+const applyQueue = (data) => { for (const x of queue) (data[x.c] ||= {})[x.id] = x.doc; return data; };
 function put(c, id, doc) {
   (S.data[c] ||= {})[id] = doc;
   if (S.role === "parent" && !PARENT_WRITES.has(c)) return;  // grown-up play isn't saved
   if (!S.api) { try { localStorage.setItem("hgt-local", JSON.stringify(S.data)); } catch { /* full */ } return; }
   queue.push({ c, id, doc });
+  saveQueue();
   if (!BATCHED.has(c) || queue.length >= 8) flush();
   else if (!flushTimer) flushTimer = setTimeout(flush, 60000);
 }
@@ -487,13 +502,15 @@ async function flush() {
       const body = n ? { writes: part } : part[0];
       const r = await fetch("/api/db", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
       if (r.status === 401) { location.href = "/login"; return; }
-      if (r.status === 400 || r.status === 403 || r.status === 413) { const j = await r.json().catch(() => ({})); toast(j.error || "That couldn’t be saved."); queue.splice(0, part.length); continue; }
+      if (r.status === 400 || r.status === 403 || r.status === 413) { const j = await r.json().catch(() => ({})); toast(j.error || "That couldn’t be saved."); queue.splice(0, part.length); saveQueue(); continue; }
       if (!r.ok) throw new Error("save " + r.status);
       queue.splice(0, part.length);
+      saveQueue();
+      if (offlineNoted) { offlineNoted = false; toast("Back online: stars saved ⭐"); }
     } catch {
       flushing = false;
-      toast("Saving… check the internet.");
-      setTimeout(flush, 5000);
+      if (!offlineNoted) { offlineNoted = true; toast("No internet: your stars are saved on this device for now."); }
+      setTimeout(flush, 15000);
       return;
     }
   }
@@ -506,8 +523,11 @@ function flushOnHide() {
   if (writes.length !== queue.length) { flush(); return; }
   clearTimeout(flushTimer); flushTimer = null;
   fetch("/api/db", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ writes }), keepalive: true })
-    .then((r) => { if (r.ok) queue.splice(0, writes.length); }).catch(() => {});
+    .then((r) => { if (r.ok) { queue.splice(0, writes.length); saveQueue(); } }).catch(() => {});
 }
+addEventListener("online", () => { paintOffline(); flush(); });
+addEventListener("offline", paintOffline);
+function paintOffline() { const el = document.getElementById("offline"); if (el) el.hidden = navigator.onLine !== false; }
 addEventListener("pagehide", flushOnHide);
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") flushOnHide(); });
 // Writes that must be accepted before the screen changes (reward requests, parent tools).
@@ -3119,7 +3139,7 @@ document.addEventListener("click", async (e) => {
   if (vb) {
     if (vb.dataset.vgames && Object.hasOwn(GAME_VOICES, vb.dataset.vgames)) { vPref.games = vb.dataset.vgames; saveVoice(); render(); say(SAMPLE, 0, "praise", true); return; }
     if (vb.dataset.vread && Object.hasOwn(READ_SETS, vb.dataset.vread)) {
-      vPref.read = vb.dataset.vread; saveVoice(); render();
+      vPref.read = vb.dataset.vread; saveVoice(); render(); offlineReady();
       loadClipIndex().then(() => speak([{ id: "p-0", text: `Great job, ${KID}!`, gap: 0.4 }, { id: "t-sam-2", text: "Sam sat on a mat." }], 0, true));
       return;
     }
@@ -3177,7 +3197,7 @@ $("#soundBtn").addEventListener("click", () => {
 let lastLoad = Date.now();
 document.addEventListener("visibilitychange", async () => {
   if (document.visibilityState !== "visible" || S.view === "play" || !S.api || Date.now() - lastLoad < 60000 || queue.length) return;
-  try { const j = await load(); S.data = j.data; lastLoad = Date.now(); render(); } catch { /* keep what we have */ }
+  try { const j = await load(); S.data = applyQueue(j.data || {}); lastLoad = Date.now(); render(); } catch { /* keep what we have */ }
 });
 
 // ---------- Day / Night ----------
@@ -3281,13 +3301,21 @@ function endGesture(cancel) {
 document.addEventListener("touchend", () => endGesture(false));
 document.addEventListener("touchcancel", () => endGesture(true));
 
+// Offline: sw.js keeps the app on this device; ask it to save the chosen reading voice too.
+function offlineReady() {
+  if (!("serviceWorker" in navigator) || location.protocol === "file:") return;
+  navigator.serviceWorker.register("/sw.js").then(() => navigator.serviceWorker.ready).then((reg) => { if (reg.active) reg.active.postMessage({ type: "cache-audio", set: vPref.read }); }).catch(() => {});
+}
 (async function boot() {
   try {
     const j = await load();
     Object.assign(S, { role: j.role, space: j.space, data: j.data || {} });
     for (const c of ["answers", "days", "redemptions", "grants", "freezes", "lessons", "cards"]) S.data[c] ||= {};
+    restoreQueue(); applyQueue(S.data);
     render();
+    paintOffline();
     loadClipIndex();
+    offlineReady();
     if (S.api) { ensureData("states").catch(() => {}); ensureData("countries").catch(() => {}); ensureData("sounds").catch(() => {}); }
   } catch {
     $("#app").innerHTML = `<p class="loading">Couldn’t connect. 📡<br><button class="btn" onclick="location.reload()">Try again</button></p>`;
